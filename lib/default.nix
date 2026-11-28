@@ -32,14 +32,19 @@ let
 
   inherit (builtins)
     attrNames
+    concatMap
     deepSeq
     elem
+    filter
     functionArgs
+    hasAttr
+    head
     isAttrs
     isFunction
     isString
     listToAttrs
     mapAttrs
+    tail
     tryEval
     typeOf
     ;
@@ -114,7 +119,6 @@ let
     linux = {
       build = nixpkgs.lib.nixosSystem;
       hm = home-manager.nixosModules.home-manager;
-      osMods = mods: mods.nixos;
 
       osDefaults =
         { config, ... }:
@@ -126,7 +130,6 @@ let
     darwin = {
       build = nix-darwin.lib.darwinSystem;
       hm = home-manager.darwinModules.home-manager;
-      osMods = mods: mods.darwin;
 
       osDefaults =
         { config, ... }:
@@ -215,7 +218,7 @@ let
     if n.type == "file" then
       n.content
     else
-      throw "sylvan: `${n.path}' is a directory, but `packages/' must be flat"
+      throw "sylvan expects `packages/' to be flat, but found directory `${toString n.path}'"
   ) (rootTree.packages or null);
   overlays = mapAttrs (_: applyOverlayArgs) (childContents (rootTree.overlays or null));
 
@@ -246,39 +249,253 @@ let
 
   mkMetaModules = pkgs: metaModuleSets.${pkgs.system} or (loadMetaModules pkgs);
 
-  # Modules a host of `kernel' receives from the directory layout alone.
+  # `_meta' a module may carry to reach configurations its directory does not.
   #
-  # `modules/home/nixos' and `modules/home/darwin' join the home modules of
-  # the matching kernel, so a home module can sit beside the ones it shares
-  # with the other kernel instead of testing for the kernel itself.
-  loadModules =
+  # Two mechanisms decide where a module goes, and they add up:
+  #
+  #   directory  `modules/nixos/' reaches every NixOS host, `modules/shared/'
+  #              reaches every host, and so on
+  #   metadata   `_meta.class', `_meta.hosts', `_meta.users'
+  #
+  # A module reached by both is injected once. Every key is optional, and a key
+  # that is absent adds nothing:
+  #
+  # { enable = false;         # drop the module entirely
+  #   class = [ "darwin" ];   # reach hosts of that module class
+  #   hosts = [ "laptop" ];   # reach those hosts
+  #   users = [ "alice" ];    # reach those home-manager users
+  # }
+  #
+  # `class' takes `nixos' and `darwin'. To reach both, list both, as in
+  # `class = [ "nixos" "darwin" ]'; there is no `shared' class.
+  #
+  # `users' belongs to the home layer. On an OS module it is ignored, and
+  # sylvan says so rather than dropping it silently.
+  #
+  # Other keys are kept as written and stay readable through
+  # `lib.metaModules': sylvan neither validates nor restricts the set, so a
+  # module may carry metadata that only its own consumers understand.
+  #
+  # Only an attribute set is acted on. `_meta.enable = false;' parses as a
+  # plain `false' value (nix-meta reads the first `_meta' binding as written),
+  # and any non-set is left alone rather than guessed at.
+  moduleMeta =
+    node:
+    let
+      m = node.meta or { };
+    in
+    if isAttrs m then m else { };
+
+  # Module class a host's configuration is evaluated under, named after the
+  # `class' argument of `lib.evalModules'. Linux hosts are `nixos', nix-darwin
+  # hosts are `darwin'.
+  classOf = {
+    linux = "nixos";
+    darwin = "darwin";
+  };
+
+  # A module paired with the directory mapping it carries. `dir' is null for a
+  # file outside the mapped directories, which the directory alone does not
+  # place anywhere; `owner' names the user for `modules/home/users/<owner>/'.
+  tag =
+    dir: owner: node:
+    map (n: {
+      inherit dir owner;
+      node = n;
+    }) (leaves node);
+
+  # The children of `modules/' that the lookups below already read by name.
+  # The children walk skips them so the same node is not tagged twice.
+  mappedChild = mapped: c: elem c.name mapped;
+
+  # Read `attrs.${name}', but refuse a file.
+  #
+  # `modules/shared.nix' is fine: the file is the module, and `shared' says
+  # which configurations get it. `modules/home.nix' is not: `home' is not a
+  # module target, it is the directory that holds home-manager modules, and a
+  # file cannot hold them. `modules/home/users.nix' fails the same way, because
+  # `users' holds one directory per user and a file names no user.
+  #
+  # `why' states that reason for the file the user wrote, and `where' is the
+  # path leading up to it.
+  requireDir =
+    where: attrs: name: why:
+    let
+      n = attrs.${name} or null;
+    in
+    if n != null && n.type != "dir" then
+      throw ''
+        `modules/${where}${name}.nix' is a file, but ${why}
+        Use `modules/${where}${name}/' instead and put the module inside it.
+      ''
+    else
+      n;
+
+  # Everything under `modules/', with the directory mapping attached. `home/'
+  # is left out here because it holds home-manager modules.
+  #
+  # `shared', `nixos' and `darwin' are read straight off `attrs', so a file and
+  # a directory work the same: `modules/shared.nix' reaches every host just as
+  # `modules/shared/' does. srctree rejects the case where both exist at once.
+  osCandidates =
+    attrs:
+    tag "shared" null (attrs.shared or null)
+    ++ tag "nixos" null (attrs.nixos or null)
+    ++ tag "darwin" null (attrs.darwin or null)
+    ++ concatMap (
+      c: if mappedChild [ "shared" "nixos" "darwin" "home" ] c then [ ] else tag null null c
+    ) (children attrs);
+
+  # Everything under `modules/home/', with the directory mapping attached.
+  homeCandidates =
+    home:
+    tag "shared" null (home.shared or null)
+    ++ tag "nixos" null (home.nixos or null)
+    ++ tag "darwin" null (home.darwin or null)
+    ++ concatMap (c: tag "users" c.name c) (
+      children (
+        requireDir "home/" home "users" "`users' holds one directory per user, and a file names no user."
+      )
+    )
+    ++ concatMap (
+      c: if mappedChild [ "shared" "nixos" "darwin" "users" ] c then [ ] else tag null null c
+    ) (children home);
+
+  # Whether a module in the directory `dir' reaches `ctx'. `users' is not
+  # listed because it names a user rather than a class, and is matched per user.
+  dirReaches =
+    ctx: dir:
+    dir == "shared"
+    || (dir == "nixos" && ctx.class == "nixos")
+    || (dir == "darwin" && ctx.class == "darwin");
+
+  # Metadata mapping, OS layer. `class' and `hosts' both narrow, and at least
+  # one has to be present or the metadata places the module nowhere.
+  metaOs =
+    ctx: meta:
+    (hasAttr "class" meta || hasAttr "hosts" meta)
+    && (if hasAttr "class" meta then elem ctx.class meta.class else true)
+    && (if hasAttr "hosts" meta then elem ctx.host meta.hosts else true);
+
+  # Metadata mapping, home layer. `users' picks the users; without it the
+  # module joins `sharedModules' and reaches every user of a matching host.
+  metaHomeShared =
+    ctx: meta:
+    (hasAttr "class" meta || hasAttr "hosts" meta)
+    && !(hasAttr "users" meta)
+    && (if hasAttr "class" meta then elem ctx.class meta.class else true)
+    && (if hasAttr "hosts" meta then elem ctx.host meta.hosts else true);
+
+  metaHomeUser =
+    ctx: meta: user:
+    hasAttr "users" meta
+    && elem user meta.users
+    && (if hasAttr "class" meta then elem ctx.class meta.class else true)
+    && (if hasAttr "hosts" meta then elem ctx.host meta.hosts else true);
+
+  enabled = meta: meta.enable or true;
+
+  # One file reached by both mechanisms is injected once, keeping tree order.
+  # `listToAttrs' + `attrValues' would sort by path instead, which changes the
+  # order modules are evaluated in.
+  dedupe =
+    nodes:
+    let
+      go =
+        seen: acc: todo:
+        if todo == [ ] then
+          acc
+        else
+          let
+            n = head todo;
+            key = toString n.path;
+          in
+          if hasAttr key seen then
+            go seen acc (tail todo)
+          else
+            go (seen // { ${key} = true; }) (acc ++ [ n ]) (tail todo);
+    in
+    go { } [ ] nodes;
+
+  # `_meta.users' means nothing outside the home layer. Reported once per
+  # system, since the module tree is memoized that way, so building several
+  # hosts of one system does not repeat it.
+  osUsersWarnings = genAttrs hostPlatforms (
     system:
     let
-      attrs = metaModuleSets.${system};
-      home = attrs.home or { };
+      bad = filter (c: enabled (moduleMeta c.node) && hasAttr "users" (moduleMeta c.node)) (
+        osCandidates metaModuleSets.${system}
+      );
+    in
+    if bad == [ ] then
+      null
+    else
+      warn "`_meta.users' is ignored on OS modules; move them under `modules/home/'. Modules: ${toString (map (c: c.node.name) bad)}" null
+  );
+
+  # Everything `modules/' holds for one host, placed by both mechanisms.
+  #
+  # Selection is per host because `class' and `hosts' name a host; the module
+  # tree itself stays memoized per system, so this costs no extra IFD.
+  hostModuleSet =
+    host:
+    let
+      attrs = metaModuleSets.${host.system};
+      homeNode =
+        requireDir "" attrs "home"
+          "`home' is the directory that holds home-manager modules, not a module target.";
+      home = if homeNode == null then { } else homeNode;
+      ctx = {
+        host = host.name;
+        class = classOf.${host.kernel};
+      };
+
+      osNodes = dedupe (
+        map (c: c.node) (
+          filter (
+            c: enabled (moduleMeta c.node) && (dirReaches ctx c.dir || metaOs ctx (moduleMeta c.node))
+          ) (osCandidates attrs)
+        )
+      );
+
+      homeAll = homeCandidates home;
+
+      sharedNodes = dedupe (
+        map (c: c.node) (
+          filter (
+            c: enabled (moduleMeta c.node) && (dirReaches ctx c.dir || metaHomeShared ctx (moduleMeta c.node))
+          ) homeAll
+        )
+      );
+
+      sharedPaths = map (n: toString n.path) sharedNodes;
+
+      userNodes =
+        user:
+        dedupe (
+          map (c: c.node) (
+            filter (
+              c:
+              enabled (moduleMeta c.node)
+              && ((c.dir == "users" && c.owner == user) || metaHomeUser ctx (moduleMeta c.node) user)
+            ) homeAll
+          )
+        );
     in
     {
-      shared = leafContents (attrs.shared or null);
-      nixos = leafContents (attrs.nixos or null);
-      darwin = leafContents (attrs.darwin or null);
-      homeShared = leafContents (home.shared or null);
-      homeNixos = leafContents (home.nixos or null);
-      homeDarwin = leafContents (home.darwin or null);
-      homeUsers = mapChildren leafContents (home.users or null);
+      # `seq' forces the warning, which is computed once per system.
+      os = builtins.seq osUsersWarnings.${host.system} (map (n: n.content) osNodes);
+      homeShared = map (n: n.content) sharedNodes;
+      homeUsers =
+        user: map (n: n.content) (filter (n: !(elem (toString n.path) sharedPaths)) (userNodes user));
     };
-
-  moduleSets = genAttrs hostPlatforms loadModules;
 
   mkHost =
     name: host:
     let
       b = builders.${host.kernel};
 
-      mods = moduleSets.${host.system};
-
-      # Home modules the directory places for this kernel, beside the ones
-      # every kernel gets.
-      homeKernel = if host.kernel == "linux" then mods.homeNixos else mods.homeDarwin;
+      mods = hostModuleSet host;
 
       hostInputs = recursiveUpdate userInputs {
         self.lib.metaModules = metaModuleSets.${host.system};
@@ -293,14 +510,14 @@ let
         {
           home-manager = {
             extraSpecialArgs.inputs = hostInputs;
-            sharedModules = mods.homeShared ++ homeKernel;
+            sharedModules = mods.homeShared;
             useGlobalPkgs = true;
             useUserPackages = true;
 
             users = genAttrs host.users (
               u: { config, ... }: {
                 home.stateVersion = mkDefault config.home.version.release;
-                imports = mods.homeUsers.${u} or [ ];
+                imports = mods.homeUsers u;
               }
             );
           };
@@ -314,8 +531,7 @@ let
           osDefaults
           b.osDefaults
         ]
-        ++ mods.shared
-        ++ (b.osMods mods)
+        ++ mods.os
         ++ hmModules;
 
       specialArgs.inputs = hostInputs;
