@@ -246,6 +246,11 @@ let
 
   mkMetaModules = pkgs: metaModuleSets.${pkgs.system} or (loadMetaModules pkgs);
 
+  # Modules a host of `kernel' receives from the directory layout alone.
+  #
+  # `modules/home/nixos' and `modules/home/darwin' join the home modules of
+  # the matching kernel, so a home module can sit beside the ones it shares
+  # with the other kernel instead of testing for the kernel itself.
   loadModules =
     system:
     let
@@ -257,6 +262,8 @@ let
       nixos = leafContents (attrs.nixos or null);
       darwin = leafContents (attrs.darwin or null);
       homeShared = leafContents (home.shared or null);
+      homeNixos = leafContents (home.nixos or null);
+      homeDarwin = leafContents (home.darwin or null);
       homeUsers = mapChildren leafContents (home.users or null);
     };
 
@@ -268,6 +275,10 @@ let
       b = builders.${host.kernel};
 
       mods = moduleSets.${host.system};
+
+      # Home modules the directory places for this kernel, beside the ones
+      # every kernel gets.
+      homeKernel = if host.kernel == "linux" then mods.homeNixos else mods.homeDarwin;
 
       hostInputs = recursiveUpdate userInputs {
         self.lib.metaModules = metaModuleSets.${host.system};
@@ -282,7 +293,7 @@ let
         {
           home-manager = {
             extraSpecialArgs.inputs = hostInputs;
-            sharedModules = mods.homeShared;
+            sharedModules = mods.homeShared ++ homeKernel;
             useGlobalPkgs = true;
             useUserPackages = true;
 
