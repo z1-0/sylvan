@@ -19,7 +19,7 @@ That is the whole flake; the rest is files on disk.
 - Every entry in `users.users` gets a home-manager config that imports `modules/home/users/<name>/`.
 - `_meta` in a module file is extracted at AST level, stripped before evaluation, and exposed as `inputs.self.lib.metaModules`, with no registry file to keep in sync.
 - Hostname, `system.stateVersion`, and `home.stateVersion` come from defaults, so you do not write them in each host file.
-- `flake/` is imported as flake-parts modules, so any option sylvan does not cover stays reachable.
+- `flakeModule/` is imported as flake-parts modules, so any option sylvan does not cover stays reachable.
 
 ## Requirements
 
@@ -110,7 +110,7 @@ darwin-rebuild switch --flake .#imac
 │       └── users/alice/         alice's home-manager config
 ├── packages/                     packages.<system>.<name>
 ├── overlays/                     overlays.<name>
-└── flake/                        flake-parts modules
+└── flakeModule/                  flake-parts modules
 ```
 
 | Path | How it is consumed |
@@ -122,9 +122,9 @@ darwin-rebuild switch --flake .#imac
 | `modules/home/users/<user>/` | `imports` for that user's home-manager config |
 | `packages/*.nix` | Through `pkgs.callPackage` when the file evaluates to a function |
 | `overlays/*.nix` | Exposed as flake `overlays.<name>` |
-| `flake/` | Imported into flake-parts |
+| `flakeModule/` | Imported into flake-parts |
 
-All directories are optional. Only `.nix` files are read; `packages/` and `overlays/` must be flat, while `hosts/`, `modules/`, and `flake/` can nest.
+All directories are optional. Only `.nix` files are read; `packages/` and `overlays/` must be flat, while `hosts/`, `modules/`, and `flakeModule/` can nest.
 
 ## How a host is assembled
 
@@ -132,7 +132,7 @@ All directories are optional. Only `.nix` files are read; `packages/` and `overl
 2. sylvan resolves the platform with `lib.systems.elaborate`, which also accepts ABI-suffixed values such as `x86_64-linux-gnu`. Linux routes to `nixosSystem`, darwin to `darwinSystem`.
 3. The module list runs in this order: the host's modules, the `networking.hostName` default, the `system.stateVersion` default, `modules/shared`, the platform modules, then the home-manager block.
 4. Every discovered user gets a home-manager configuration with `useGlobalPkgs`, `useUserPackages`, the shared home modules, and that user's own directory.
-5. `flake/` modules are imported, so extra flake-parts options and outputs keep working.
+5. `flakeModule/` modules are imported, so extra flake-parts options and outputs keep working.
 
 > [!TIP]
 > `networking.hostName` defaults to the host directory name, and `system.stateVersion` follows the platform's current release. Both are `mkDefault`, so set them explicitly when you need to pin a release.
@@ -227,7 +227,7 @@ nix build .#hello
 | `overlays.<name>` | From `overlays/` |
 | `lib.rootTree` | Loaded source tree with node names, paths, and contents |
 | `lib.metaModulesFor` | `pkgs -> metadata tree` |
-| anything else | Contributed by `flake/` modules |
+| anything else | Contributed by `flakeModule/` modules |
 
 `systems` covers `x86_64-linux`, `aarch64-linux`, `x86_64-darwin`, `aarch64-darwin`, plus every platform a discovered host asks for.
 
