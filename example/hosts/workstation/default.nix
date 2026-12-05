@@ -10,6 +10,11 @@
     config = "x86_64-unknown-linux-gnu";
   };
 
+  fileSystems."/" = {
+    device = "/dev/disk/by-label/nixos";
+    fsType = "ext4";
+  };
+
   users.users.alice = {
     isNormalUser = true;
     extraGroups = [
