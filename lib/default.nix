@@ -30,6 +30,8 @@ let
     warn
     ;
 
+  util = import ./util.nix;
+
   inherit (builtins)
     attrNames
     concatMap
@@ -38,13 +40,11 @@ let
     filter
     functionArgs
     hasAttr
-    head
     isAttrs
     isFunction
     isString
     listToAttrs
     mapAttrs
-    tail
     tryEval
     typeOf
     ;
@@ -395,28 +395,6 @@ let
 
   enabled = meta: meta.enable or true;
 
-  # One file reached by both mechanisms is injected once, keeping tree order.
-  # `listToAttrs' + `attrValues' would sort by path instead, which changes the
-  # order modules are evaluated in.
-  dedupe =
-    nodes:
-    let
-      go =
-        seen: acc: todo:
-        if todo == [ ] then
-          acc
-        else
-          let
-            n = head todo;
-            key = toString n.path;
-          in
-          if hasAttr key seen then
-            go seen acc (tail todo)
-          else
-            go (seen // { ${key} = true; }) (acc ++ [ n ]) (tail todo);
-    in
-    go { } [ ] nodes;
-
   # `_meta.users' means nothing outside the home layer. Reported once per
   # system, since the module tree is memoized that way, so building several
   # hosts of one system does not repeat it.
@@ -450,7 +428,7 @@ let
         class = classOf.${host.kernel};
       };
 
-      osNodes = dedupe (
+      osNodes = util.uniqueByPath (
         map (c: c.node) (
           filter (
             c: enabled (moduleMeta c.node) && (dirReaches ctx c.dir || metaOs ctx (moduleMeta c.node))
@@ -460,7 +438,7 @@ let
 
       homeAll = homeCandidates home;
 
-      sharedNodes = dedupe (
+      sharedNodes = util.uniqueByPath (
         map (c: c.node) (
           filter (
             c: enabled (moduleMeta c.node) && (dirReaches ctx c.dir || metaHomeShared ctx (moduleMeta c.node))
@@ -472,7 +450,7 @@ let
 
       userNodes =
         user:
-        dedupe (
+        util.uniqueByPath (
           map (c: c.node) (
             filter (
               c:
