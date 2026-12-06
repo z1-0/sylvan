@@ -519,7 +519,11 @@ in
 flake-parts.lib.mkFlake { inputs = userInputs; } {
   systems = moduleSystems;
 
-  imports = leafContents (rootTree.flakeModules or null);
+  imports = concatMap (dir: leafContents (rootTree.${dir} or null)) [
+    "flake"
+    "flake-modules"
+    "flake-parts"
+  ];
 
   flake = {
     nixosConfigurations = mapAttrs mkHost (hostsFor "linux");

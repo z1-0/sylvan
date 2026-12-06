@@ -20,7 +20,7 @@ That is the whole flake; the rest is files on disk.
 - `_meta` in a module file is extracted at AST level, stripped before evaluation, and exposed as `inputs.self.lib.metaModules`, with no registry file to keep in sync.
 - Placement has two independent mechanisms that are unioned: the directory a file sits in, and its `_meta` (`class`, `hosts`, `users`). A file reached by both is injected once.
 - Hostname, `system.stateVersion`, and `home.stateVersion` come from defaults, so you do not write them in each host file.
-- `flakeModules/` is imported as flake-parts modules, so any option sylvan does not cover stays reachable.
+- `flake/`, `flake-modules/`, or `flake-parts/` is imported as flake-parts modules, so any option sylvan does not cover stays reachable.
 
 ## Requirements
 
@@ -112,8 +112,10 @@ darwin-rebuild switch --flake .#imac
 │       └── users/alice/         alice's home-manager config
 ├── packages/                     packages.<system>.<name>
 ├── overlays/                     overlays.<name>
-└── flakeModules/                 flake-parts modules
+└── flake/                 flake-parts modules
 ```
+
+`flake/`, `flake-modules/`, and `flake-parts/` are aliases. Any that exist are imported.
 
 | Path | How it is consumed |
 | --- | --- |
@@ -126,9 +128,9 @@ darwin-rebuild switch --flake .#imac
 | anywhere else under `modules/` | Placed by `_meta` alone; see [Two ways to place a module](#two-ways-to-place-a-module) |
 | `packages/*.nix` | Through `pkgs.callPackage` when the file evaluates to a function |
 | `overlays/*.nix` | Exposed as flake `overlays.<name>` |
-| `flakeModules/` | Imported into flake-parts |
+| `flake/`, `flake-modules/`, `flake-parts/` | Imported into flake-parts |
 
-All directories are optional. Only `.nix` files are read; `packages/` and `overlays/` must be flat, while `hosts/`, `modules/`, and `flakeModules/` can nest.
+All directories are optional. Only `.nix` files are read; `packages/` and `overlays/` must be flat, while `hosts/`, `modules/`, and the flake module directory can nest.
 
 The rows above are the first of two mechanisms. `_meta` is the second, independent of the directory, and the two are unioned: see [Two ways to place a module](#two-ways-to-place-a-module).
 
@@ -139,7 +141,7 @@ The rows above are the first of two mechanisms. `_meta` is the second, independe
 3. The module list runs in this order: the host's modules, the `networking.hostName` default, the `system.stateVersion` default, `modules/shared`, the platform modules, then the home-manager block.
 4. Every discovered user gets a home-manager configuration with `useGlobalPkgs`, `useUserPackages`, the shared home modules, and that user's own directory.
 5. `_meta` places modules for steps 3 and 4 alongside the directory: `enable`, `class`, `hosts`, and `users` are checked against the host being built, and the result is unioned with what the directory already places. The same `modules/` tree therefore produces a different module list per host.
-6. `flakeModules/` modules are imported, so extra flake-parts options and outputs keep working.
+6. Modules in `flake/`, `flake-modules/`, or `flake-parts/` are imported, so extra flake-parts options and outputs keep working.
 
 > [!TIP]
 > `networking.hostName` defaults to the host directory name, and `system.stateVersion` follows the platform's current release. Both are `mkDefault`, so set them explicitly when you need to pin a release.
@@ -378,10 +380,10 @@ Because nothing is checked, a misspelled scoping key is not reported: `_meta.hos
 
 ### What `_meta` is not applied to
 
-`hosts/`, `packages/`, `overlays/`, and `flakeModules/` ignore the scoping keys. Reading `_meta` there would need a package set before one exists:
+`hosts/`, `packages/`, `overlays/`, and the flake module directory ignore the scoping keys. Reading `_meta` there would need a package set before one exists:
 
 - `hosts/` is evaluated before a host's platform is known.
-- `packages/`, `overlays/`, and `flakeModules/` are evaluated before any host exists, or per system without a build machine to run the parser.
+- `packages/`, `overlays/`, and the flake module directory are evaluated before any host exists, or per system without a build machine to run the parser.
 
 Keeping metadata extraction inside `modules/` also keeps `packages/` buildable for a system other than the one you are on, which metadata extraction would break.
 
@@ -438,7 +440,7 @@ nix build .#hello
 | `overlays.<name>` | From `overlays/` |
 | `lib.rootTree` | Loaded source tree with node names, paths, and contents |
 | `lib.metaModulesFor` | `pkgs -> metadata tree` |
-| anything else | Contributed by `flakeModules/` modules |
+| anything else | Contributed by `flake/`, `flake-modules/`, or `flake-parts/` modules |
 
 `systems` covers `x86_64-linux`, `aarch64-linux`, `x86_64-darwin`, `aarch64-darwin`, plus every platform a discovered host asks for.
 
