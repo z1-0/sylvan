@@ -540,11 +540,22 @@ in
 flake-parts.lib.mkFlake { inputs = userInputs; } {
   systems = flakeSystems;
 
-  imports = concatMap (dir: leafContents (srcTree.${dir} or null)) [
-    "flake"
-    "flake-modules"
-    "flake-parts"
-  ];
+  # A file named `flake' is the root flake.nix itself when src is the
+  # project root; importing it as a module fails on its `inputs' attribute.
+  imports =
+    concatMap
+      (
+        dir:
+        let
+          node = srcTree.${dir} or null;
+        in
+        if node == null || (dir == "flake" && node.type == "file") then [ ] else leafContents node
+      )
+      [
+        "flake"
+        "flake-modules"
+        "flake-parts"
+      ];
 
   flake = {
     nixosConfigurations = mapAttrs (_: mkHost) (hostsFor "linux");
