@@ -7,7 +7,7 @@
 
   outputs = inputs: {
     __functor =
-      _: userInputs: root:
-      import ./lib { inherit inputs userInputs root; };
+      _: userInputs: src:
+      import ./lib { inherit inputs userInputs src; };
   };
 }

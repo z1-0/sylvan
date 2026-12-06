@@ -17,7 +17,7 @@ That is the whole flake; the rest is files on disk.
 - `hosts/laptop/` becomes `nixosConfigurations.laptop`, and the platform comes from the host's own modules.
 - `modules/shared` applies to every host, `modules/nixos` and `modules/darwin` only to their own platform.
 - Every entry in `users.users` gets a home-manager config that imports `modules/home/users/<name>/`.
-- `_meta` in a module file is extracted at AST level, stripped before evaluation, and exposed as `inputs.self.lib.metaModules`, with no registry file to keep in sync.
+- `_meta` in a module file is extracted at AST level, stripped before evaluation, and exposed as `inputs.self.lib.metaTree`, with no registry file to keep in sync.
 - Placement has two independent mechanisms that are unioned: the directory a file sits in, and its `_meta` (`class`, `hosts`, `users`). A file reached by both is injected once.
 - Hostname, `system.stateVersion`, and `home.stateVersion` come from defaults, so you do not write them in each host file.
 - `flake/`, `flake-modules/`, or `flake-parts/` is imported as flake-parts modules, so any option sylvan does not cover stays reachable.
@@ -177,11 +177,11 @@ sylvan parses the file's AST, removes `_meta`, and re-imports the stripped copy,
 { inputs, ... }:
 {
   environment.etc."module-audit".text =
-    inputs.self.lib.metaModules.nixos.network.meta.description;
+    inputs.self.lib.metaTree.nixos.network.meta.description;
 }
 ```
 
-`lib.metaModulesFor pkgs` builds that tree for any system, and `lib.rootTree` holds the loaded source tree.
+Inside a module, `inputs.self.lib.srcTree` is the loaded source tree as written, and `inputs.self.lib.metaTree` is the extracted tree for that host's system; `inputs.self.lib.metaTreeFor pkgs` builds the extracted tree for any system.
 
 > [!WARNING]
 > Metadata extraction runs the parser/renderer through import-from-derivation, so the evaluating machine needs a working Nix build.
@@ -365,14 +365,14 @@ Sylvan reads only `enable`, `class`, `hosts`, and `users`. Any other key is left
 }
 ```
 
-Those keys stay readable through `lib.metaModules`, which is the same tree every host already gets:
+Those keys stay readable through `lib.metaTree`, which is the same tree every host already gets:
 
 ```nix
 # modules/nixos/audit.nix
 { inputs, ... }:
 {
   environment.etc."canary-owner".text =
-    inputs.self.lib.metaModules.shared.canary.meta.owner;
+    inputs.self.lib.metaTree.shared.canary.meta.owner;
 }
 ```
 
@@ -438,8 +438,8 @@ nix build .#hello
 | `darwinConfigurations.<host>` | Every darwin host, when `nix-darwin` is an input |
 | `packages.<system>.<name>` | From `packages/` |
 | `overlays.<name>` | From `overlays/` |
-| `lib.rootTree` | Loaded source tree with node names, paths, and contents |
-| `lib.metaModulesFor` | `pkgs -> metadata tree` |
+| `lib.srcTree` | Loaded source tree with node names, paths, and contents |
+| `lib.metaTreeFor` | `pkgs -> metadata tree` |
 | anything else | Contributed by `flake/`, `flake-modules/`, or `flake-parts/` modules |
 
 `systems` covers `x86_64-linux`, `aarch64-linux`, `x86_64-darwin`, `aarch64-darwin`, plus every platform a discovered host asks for.
@@ -457,16 +457,16 @@ error: Cannot build '/nix/store/...-cabal2nix-nix-ast.drv'.
        Current system: 'x86_64-linux'
 ```
 
-The cause is in `loadMetaModules`: it builds the `modules/` tree with `nixpkgs.legacyPackages.${host.system}`, which is the *target* system. metatree runs `nix-ast`'s parser and renderer through import-from-derivation, and those run on the *build* machine, so the package set has to match the machine doing the evaluating. `pkgs.buildPackages` does not help: for `legacyPackages.aarch64-linux` it still reports `aarch64-linux`, because that set is native rather than a cross set.
+The cause is in `loadMetaTree`: it builds the `modules/` tree with `nixpkgs.legacyPackages.${host.system}`, which is the *target* system. metatree runs `nix-ast`'s parser and renderer through import-from-derivation, and those run on the *build* machine, so the package set has to match the machine doing the evaluating. `pkgs.buildPackages` does not help: for `legacyPackages.aarch64-linux` it still reports `aarch64-linux`, because that set is native rather than a cross set.
 
 Discovery still works, so the host shows up in `nixosConfigurations`; only forcing its configuration fails. Listing the hosts, and evaluating a host that matches the current machine, are unaffected.
 
 There is no way to derive the build machine's system here. `builtins.currentSystem` is unavailable in pure evaluation, which is how a flake is evaluated:
 
 ```
-$ nix eval .#lib.rootTree --apply 'x: builtins.currentSystem'
+$ nix eval .#lib.srcTree --apply 'x: builtins.currentSystem'
 error: attribute 'currentSystem' missing
-$ nix eval --impure .#lib.rootTree --apply 'x: builtins.currentSystem'
+$ nix eval --impure .#lib.srcTree --apply 'x: builtins.currentSystem'
 "x86_64-linux"
 ```
 

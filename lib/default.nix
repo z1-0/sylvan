@@ -1,7 +1,7 @@
 {
   inputs,
   userInputs,
-  root,
+  src,
 }:
 
 let
@@ -104,7 +104,7 @@ let
           }
         );
       in
-      if elaborated.success && elem elaborated.value.kernel (attrNames builders) then
+      if elaborated.success && elem elaborated.value.kernel (attrNames kernels) then
         {
           success = true;
           value = { inherit (elaborated.value) kernel system; };
@@ -115,7 +115,7 @@ let
           error = unsupported;
         };
 
-  builders = {
+  kernels = {
     linux = {
       build = nixpkgs.lib.nixosSystem;
       hm = home-manager.nixosModules.home-manager;
@@ -193,8 +193,8 @@ let
       warn "sylvan skipped host `${node.name}' because neither `nixpkgs.hostPlatform' nor `nixpkgs.system' is set." null
     else
       let
-        raw = platform.value;
-        resolved = resolvePlatform raw;
+        declared = platform.value;
+        resolved = resolvePlatform declared;
       in
       if !resolved.success then
         warn "sylvan skipped host `${node.name}' because ${resolved.error}" null
@@ -206,8 +206,20 @@ let
           inherit (resolved.value) kernel system;
         };
 
-  rawTree = srctree.lib.load root;
-  rootTree = if rawTree == null then { } else srctree.lib.toAttrs rawTree;
+  srcTreeRaw = srctree.lib.load src;
+  srcTree = if srcTreeRaw == null then { } else srctree.lib.toAttrs srcTreeRaw;
+
+  # The `modules/' node out of the raw tree, not the `toAttrs' index in
+  # `srcTree': `withMeta' rewrites the leaves, so an index taken first
+  # would go stale. Full-path equality pins the direct child; a bare
+  # name match in `find' could hit a nested `modules/' first.
+  metaTreeRaw =
+    if srcTreeRaw == null then
+      null
+    else
+      srctree.lib.alg.find (
+        n: n.path == srcTreeRaw.path + "/modules" || n.path == srcTreeRaw.path + "/modules.nix"
+      ) srcTreeRaw;
 
   # `{ inputs }: final: prev: { }` overlays get the flake inputs; plain overlays pass through.
   applyOverlayArgs =
@@ -219,11 +231,12 @@ let
       n.content
     else
       throw "sylvan expects `packages/' to be flat, but found directory `${toString n.path}'"
-  ) (rootTree.packages or null);
-  overlays = mapAttrs (_: applyOverlayArgs) (childContents (rootTree.overlays or null));
+  ) (srcTree.packages or null);
+
+  overlays = mapAttrs (_: applyOverlayArgs) (childContents (srcTree.overlays or null));
 
   hosts = filterAttrs (_: h: h != null && !(h.kernel == "darwin" && nix-darwin == null)) (
-    mapChildren discoverHost (rootTree.hosts or null)
+    mapChildren discoverHost (srcTree.hosts or null)
   );
 
   hostsFor = kernel: filterAttrs (_: h: h.kernel == kernel) hosts;
@@ -235,19 +248,23 @@ let
     "aarch64-darwin"
   ];
 
-  hostPlatforms = unique (map (h: h.system) (attrValues hosts));
-  moduleSystems = unique (defaultSystems ++ hostPlatforms);
+  hostSystems = unique (map (h: h.system) (attrValues hosts));
+  flakeSystems = unique (defaultSystems ++ hostSystems);
 
-  loadMetaModules =
+  # `withMeta' on the already loaded `modules/' subtree: same _meta
+  # extraction and stripping `load' would do, one tree walk fewer.
+  loadMetaTree =
     pkgs:
-    let
-      raw = metatree.lib.load pkgs (root + "/modules");
-    in
-    if raw == null then { } else metatree.lib.toAttrs raw;
+    if metaTreeRaw == null then
+      { }
+    else if metaTreeRaw.type != "dir" then
+      throw "`modules.nix' is a file, but `modules/' must be a directory holding the modules."
+    else
+      metatree.lib.toAttrs (metatree.lib.withMeta pkgs metaTreeRaw);
 
-  metaModuleSets = genAttrs hostPlatforms (system: loadMetaModules nixpkgs.legacyPackages.${system});
+  metaTreeBySystem = genAttrs hostSystems (system: loadMetaTree nixpkgs.legacyPackages.${system});
 
-  mkMetaModules = pkgs: metaModuleSets.${pkgs.system} or (loadMetaModules pkgs);
+  metaTreeFor = pkgs: metaTreeBySystem.${pkgs.system} or (loadMetaTree pkgs);
 
   # `_meta' a module may carry to reach configurations its directory does not.
   #
@@ -273,7 +290,7 @@ let
   # sylvan says so rather than dropping it silently.
   #
   # Other keys are kept as written and stay readable through
-  # `lib.metaModules': sylvan neither validates nor restricts the set, so a
+  # `lib.metaTree': sylvan neither validates nor restricts the set, so a
   # module may carry metadata that only its own consumers understand.
   #
   # Only an attribute set is acted on. `_meta.enable = false;' parses as a
@@ -297,7 +314,7 @@ let
   # A module paired with the directory mapping it carries. `dir' is null for a
   # file outside the mapped directories, which the directory alone does not
   # place anywhere; `owner' names the user for `modules/home/users/<owner>/'.
-  tag =
+  tagByDir =
     dir: owner: node:
     map (n: {
       inherit dir owner;
@@ -306,7 +323,7 @@ let
 
   # The children of `modules/' that the lookups below already read by name.
   # The children walk skips them so the same node is not tagged twice.
-  mappedChild = mapped: c: elem c.name mapped;
+  isMappedChild = mapped: c: elem c.name mapped;
 
   # Read `attrs.${name}', but refuse a file.
   #
@@ -339,70 +356,70 @@ let
   # `modules/shared/' does. srctree rejects the case where both exist at once.
   osCandidates =
     attrs:
-    tag "shared" null (attrs.shared or null)
-    ++ tag "nixos" null (attrs.nixos or null)
-    ++ tag "darwin" null (attrs.darwin or null)
+    tagByDir "shared" null (attrs.shared or null)
+    ++ tagByDir "nixos" null (attrs.nixos or null)
+    ++ tagByDir "darwin" null (attrs.darwin or null)
     ++ concatMap (
-      c: if mappedChild [ "shared" "nixos" "darwin" "home" ] c then [ ] else tag null null c
+      c: if isMappedChild [ "shared" "nixos" "darwin" "home" ] c then [ ] else tagByDir null null c
     ) (children attrs);
 
   # Everything under `modules/home/', with the directory mapping attached.
   homeCandidates =
     home:
-    tag "shared" null (home.shared or null)
-    ++ tag "nixos" null (home.nixos or null)
-    ++ tag "darwin" null (home.darwin or null)
-    ++ concatMap (c: tag "users" c.name c) (
+    tagByDir "shared" null (home.shared or null)
+    ++ tagByDir "nixos" null (home.nixos or null)
+    ++ tagByDir "darwin" null (home.darwin or null)
+    ++ concatMap (c: tagByDir "users" c.name c) (
       children (
         requireDir "home/" home "users" "`users' holds one directory per user, and a file names no user."
       )
     )
     ++ concatMap (
-      c: if mappedChild [ "shared" "nixos" "darwin" "users" ] c then [ ] else tag null null c
+      c: if isMappedChild [ "shared" "nixos" "darwin" "users" ] c then [ ] else tagByDir null null c
     ) (children home);
 
-  # Whether a module in the directory `dir' reaches `ctx'. `users' is not
-  # listed because it names a user rather than a class, and is matched per user.
-  dirReaches =
-    ctx: dir:
+  # Whether the directory `dir' matches `hostCtx'. `users' is not listed
+  # because it names a user rather than a class, and is matched per user.
+  dirMatches =
+    hostCtx: dir:
     dir == "shared"
-    || (dir == "nixos" && ctx.class == "nixos")
-    || (dir == "darwin" && ctx.class == "darwin");
+    || (dir == "nixos" && hostCtx.class == "nixos")
+    || (dir == "darwin" && hostCtx.class == "darwin");
+
+  # The `class' and `hosts' narrowing every layer shares. A key that is absent
+  # does not narrow, so it matches.
+  metaMatchesHost =
+    hostCtx: meta:
+    (if hasAttr "class" meta then elem hostCtx.class meta.class else true)
+    && (if hasAttr "hosts" meta then elem hostCtx.host meta.hosts else true);
 
   # Metadata mapping, OS layer. `class' and `hosts' both narrow, and at least
-  # one has to be present or the metadata places the module nowhere.
-  metaOs =
-    ctx: meta:
-    (hasAttr "class" meta || hasAttr "hosts" meta)
-    && (if hasAttr "class" meta then elem ctx.class meta.class else true)
-    && (if hasAttr "hosts" meta then elem ctx.host meta.hosts else true);
+  # one has to be present or the metadata matches no host.
+  metaMatchesOs =
+    hostCtx: meta: (hasAttr "class" meta || hasAttr "hosts" meta) && metaMatchesHost hostCtx meta;
 
   # Metadata mapping, home layer. `users' picks the users; without it the
   # module joins `sharedModules' and reaches every user of a matching host.
-  metaHomeShared =
-    ctx: meta:
+  metaMatchesHomeShared =
+    hostCtx: meta:
     (hasAttr "class" meta || hasAttr "hosts" meta)
     && !(hasAttr "users" meta)
-    && (if hasAttr "class" meta then elem ctx.class meta.class else true)
-    && (if hasAttr "hosts" meta then elem ctx.host meta.hosts else true);
+    && metaMatchesHost hostCtx meta;
 
-  metaHomeUser =
-    ctx: meta: user:
-    hasAttr "users" meta
-    && elem user meta.users
-    && (if hasAttr "class" meta then elem ctx.class meta.class else true)
-    && (if hasAttr "hosts" meta then elem ctx.host meta.hosts else true);
+  metaMatchesHomeUser =
+    hostCtx: meta: user:
+    hasAttr "users" meta && elem user meta.users && metaMatchesHost hostCtx meta;
 
-  enabled = meta: meta.enable or true;
+  metaEnabled = meta: meta.enable or true;
 
   # `_meta.users' means nothing outside the home layer. Reported once per
   # system, since the module tree is memoized that way, so building several
   # hosts of one system does not repeat it.
-  osUsersWarnings = genAttrs hostPlatforms (
+  osUsersWarning = genAttrs hostSystems (
     system:
     let
-      bad = filter (c: enabled (moduleMeta c.node) && hasAttr "users" (moduleMeta c.node)) (
-        osCandidates metaModuleSets.${system}
+      bad = filter (c: metaEnabled (moduleMeta c.node) && hasAttr "users" (moduleMeta c.node)) (
+        osCandidates metaTreeBySystem.${system}
       );
     in
     if bad == [ ] then
@@ -418,12 +435,12 @@ let
   hostModuleSet =
     host:
     let
-      attrs = metaModuleSets.${host.system};
+      attrs = metaTreeBySystem.${host.system};
       homeNode =
         requireDir "" attrs "home"
           "`home' is the directory that holds home-manager modules, not a module target.";
       home = if homeNode == null then { } else homeNode;
-      ctx = {
+      hostCtx = {
         host = host.name;
         class = classOf.${host.kernel};
       };
@@ -431,7 +448,9 @@ let
       osNodes = util.uniqueByPath (
         map (c: c.node) (
           filter (
-            c: enabled (moduleMeta c.node) && (dirReaches ctx c.dir || metaOs ctx (moduleMeta c.node))
+            c:
+            metaEnabled (moduleMeta c.node)
+            && (dirMatches hostCtx c.dir || metaMatchesOs hostCtx (moduleMeta c.node))
           ) (osCandidates attrs)
         )
       );
@@ -441,7 +460,9 @@ let
       sharedNodes = util.uniqueByPath (
         map (c: c.node) (
           filter (
-            c: enabled (moduleMeta c.node) && (dirReaches ctx c.dir || metaHomeShared ctx (moduleMeta c.node))
+            c:
+            metaEnabled (moduleMeta c.node)
+            && (dirMatches hostCtx c.dir || metaMatchesHomeShared hostCtx (moduleMeta c.node))
           ) homeAll
         )
       );
@@ -454,62 +475,62 @@ let
           map (c: c.node) (
             filter (
               c:
-              enabled (moduleMeta c.node)
-              && ((c.dir == "users" && c.owner == user) || metaHomeUser ctx (moduleMeta c.node) user)
+              metaEnabled (moduleMeta c.node)
+              && ((c.dir == "users" && c.owner == user) || metaMatchesHomeUser hostCtx (moduleMeta c.node) user)
             ) homeAll
           )
         );
     in
     {
       # `seq' forces the warning, which is computed once per system.
-      os = builtins.seq osUsersWarnings.${host.system} (map (n: n.content) osNodes);
+      os = builtins.seq osUsersWarning.${host.system} (map (n: n.content) osNodes);
       homeShared = map (n: n.content) sharedNodes;
       homeUsers =
         user: map (n: n.content) (filter (n: !(elem (toString n.path) sharedPaths)) (userNodes user));
     };
 
   mkHost =
-    name: host:
+    host:
     let
-      b = builders.${host.kernel};
+      kernelBuilder = kernels.${host.kernel};
 
-      mods = hostModuleSet host;
+      moduleSet = hostModuleSet host;
 
       hostInputs = recursiveUpdate userInputs {
-        self.lib.metaModules = metaModuleSets.${host.system};
+        self.lib.metaTree = metaTreeBySystem.${host.system};
       };
 
-      osDefaults = {
-        networking.hostName = mkDefault name;
+      hostDefaults = {
+        networking.hostName = mkDefault host.name;
       };
 
       hmModules = optionals (home-manager != null) [
-        b.hm
+        kernelBuilder.hm
         {
           home-manager = {
             extraSpecialArgs.inputs = hostInputs;
-            sharedModules = mods.homeShared;
+            sharedModules = moduleSet.homeShared;
             useGlobalPkgs = true;
             useUserPackages = true;
 
             users = genAttrs host.users (
               u: { config, ... }: {
                 home.stateVersion = mkDefault config.home.version.release;
-                imports = mods.homeUsers u;
+                imports = moduleSet.homeUsers u;
               }
             );
           };
         }
       ];
     in
-    b.build {
+    kernelBuilder.build {
       modules =
         host.modules
         ++ [
-          osDefaults
-          b.osDefaults
+          hostDefaults
+          kernelBuilder.osDefaults
         ]
-        ++ mods.os
+        ++ moduleSet.os
         ++ hmModules;
 
       specialArgs.inputs = hostInputs;
@@ -517,21 +538,20 @@ let
 
 in
 flake-parts.lib.mkFlake { inputs = userInputs; } {
-  systems = moduleSystems;
+  systems = flakeSystems;
 
-  imports = concatMap (dir: leafContents (rootTree.${dir} or null)) [
+  imports = concatMap (dir: leafContents (srcTree.${dir} or null)) [
     "flake"
     "flake-modules"
     "flake-parts"
   ];
 
   flake = {
-    nixosConfigurations = mapAttrs mkHost (hostsFor "linux");
-    darwinConfigurations = mapAttrs mkHost (hostsFor "darwin");
+    nixosConfigurations = mapAttrs (_: mkHost) (hostsFor "linux");
+    darwinConfigurations = mapAttrs (_: mkHost) (hostsFor "darwin");
 
     lib = {
-      inherit rootTree;
-      metaModulesFor = mkMetaModules;
+      inherit srcTree metaTreeFor;
     };
 
     inherit overlays;
