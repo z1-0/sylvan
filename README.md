@@ -46,7 +46,7 @@ That is the whole flake; the rest is files on disk.
 ```
 
 > [!NOTE]
-> The functor ignores its first argument, so `inputs.sylvan inputs ./.` and the example flake's `_._ _ ./.` are the same call: sylvan receives the whole input set plus the directory to load.
+> `inputs.sylvan` is a functor. Nix passes the output set itself as the first argument and sylvan ignores it, so `inputs.sylvan inputs ./.` means "flake inputs, then the directory to load". The example flake does the same with `./src` because its tree lives under `example/src/`.
 
 ### 2. Describe a host
 
@@ -292,7 +292,7 @@ The two answers are unioned, never intersected. Some consequences, all intention
 
 #### Every case in `example/`
 
-Each rule above has a file in `example/modules/` that exercises it. Build `.#nixosConfigurations.laptop` and read the variable the file sets.
+Each rule above has a file in `example/src/modules/` that exercises it. Build `.#nixosConfigurations.laptop` and read the variable the file sets. `nix flake check` in `example/` does that for every row: `example/src/flake/checks.nix` compares each configuration against the exact set of `META_*` variables it must carry, so a module that reaches too far fails as loudly as one that reaches too little.
 
 | Rule | File | Variable |
 | --- | --- | --- |
@@ -316,7 +316,7 @@ Each rule above has a file in `example/modules/` that exercises it. Build `.#nix
 | Directory user plus `users` adds both | `home/users/alice/meta-users-union.nix` | `META_USERS_UNION` |
 | Directory user plus `class` | `home/users/bob/meta-class-add.nix` | `META_BOB_CLASS` |
 
-`example/hosts/laptop` is NixOS and declares alice and bob. `example/hosts/workstation` is also NixOS and declares only alice, which is how `users` and `hosts` scoping shows up as a difference. `example/hosts/mac` is darwin and declares alice; it appears in `darwinConfigurations`, but forcing its configuration on a Linux machine hits the cross-architecture limit described under [Known limitations](#a-host-for-another-architecture-cannot-be-evaluated), so evaluate it on a darwin machine.
+`example/src/hosts/laptop` is NixOS and declares alice and bob. `example/src/hosts/workstation` is also NixOS and declares only alice, which is how `users` and `hosts` scoping shows up as a difference. `example/src/hosts/mac` is darwin and declares alice; it appears in `darwinConfigurations`, but forcing its configuration on a Linux machine hits the cross-architecture limit described under [Known limitations](#a-host-for-another-architecture-cannot-be-evaluated), so evaluate it on a darwin machine. `checks.nix` has no expectation for `mac` for that reason.
 
 #### What `class` means
 
@@ -406,6 +406,8 @@ sylvan exposes each file in `overlays/` as `overlays.<name>`. When a file takes 
 ```
 
 A plain `final: prev: ...` overlay needs no wrapper and passes through unchanged.
+
+Like `packages/`, `overlays/` is read one level deep, but it has no guard: a directory inside it is indexed as an overlay name and only fails when something applies it. `overlays/grp/x.nix` gives `overlays.grp`, whose value throws ``attribute 'content' missing`` on first use. `nix flake check` does not catch it, because it never applies the overlay. Keep `overlays/` flat.
 
 sylvan does not add these overlays to host `pkgs`. To apply one, add it to `nixpkgs.overlays` in a module:
 
