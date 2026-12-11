@@ -293,15 +293,21 @@ let
   # `lib.metaTree': sylvan neither validates nor restricts the set, so a
   # module may carry metadata that only its own consumers understand.
   #
-  # Only an attribute set is acted on. `_meta.enable = false;' parses as a
-  # plain `false' value (nix-meta reads the first `_meta' binding as written),
-  # and any non-set is left alone rather than guessed at.
+  # `_meta' is an attribute set, or null when the file carries none.
   moduleMeta =
     node:
     let
-      m = node.meta or { };
+      m = node.meta or null;
     in
-    if isAttrs m then m else { };
+    if m == null then
+      { }
+    else if isAttrs m then
+      m
+    else
+      throw ''
+        sylvan reads `_meta' as an attribute set, but `${toString node.path}' has a value of type ${typeOf m}.
+        Write `_meta = { ... };' instead of `_meta = <value>;'.
+      '';
 
   # Module class a host's configuration is evaluated under, named after the
   # `class' argument of `lib.evalModules'. Linux hosts are `nixos', nix-darwin

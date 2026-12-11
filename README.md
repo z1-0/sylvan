@@ -387,9 +387,6 @@ Because nothing is checked, a misspelled scoping key is not reported: `_meta.hos
 
 Keeping metadata extraction inside `modules/` also keeps `packages/` buildable for a system other than the one you are on, which metadata extraction would break.
 
-> [!NOTE]
-> Write `_meta` as an attribute set (`_meta = { hosts = [ "laptop" ]; };`). The dotted form `_meta.hosts = [ "laptop" ];` parses as a plain value, so sylvan treats it as having no scoping keys and applies the module everywhere.
-
 ## Overlays
 
 sylvan exposes each file in `overlays/` as `overlays.<name>`. When a file takes `{ inputs }`, sylvan applies the flake input set first:
